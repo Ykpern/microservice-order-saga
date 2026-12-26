@@ -8,20 +8,28 @@ A checkout spanning multiple services may need to compensate an earlier step whe
 
 The core inventory and payment simulations reserve, authorize and roll back stock when simulated approval is false. The compensation journal records received, reserved, paid, committed, rejected or compensated transitions and checks that remaining plus committed stock equals initial inventory.
 
+### Order saga and compensation
+
+The simulated saga reserves stock before the payment decision. A declined authorization compensates the reservation; conservation is checked at the end.
+
 ```mermaid
 flowchart TD
-    A["Stock and synthetic approvals"]
-    B["Replay order and compensation"]
-    C["Record saga transition journal"]
-    D["Inventory invariant report"]
-    A --> B
-    A --> C
-    B --> D
-    C --> D
-    D --> E["CLI or local HTTP response"]
+    START["Initialize inventory and saga journal"] --> A
+    A["Order received"] --> B{"Enough available inventory?"}
+    B -->|No| C["Rejected"]
+    B -->|Yes| D["Reserve quantity"]
+    D --> E{"Synthetic payment approved?"}
+    E -->|Yes| F["Mark paid and committed"]
+    F --> G["Accumulate committed quantity and revenue"]
+    E -->|No| H["Record payment declined"]
+    H --> I["Compensate by restoring stock"]
+    C --> J["Append saga transition journal"]
+    G --> J
+    I --> J
+    J --> K{"Orders remain?"}
+    K -->|Yes| A
+    K -->|No| L["Check available plus committed equals initial stock"]
 ```
-
-The two branches use the same input. `compensation_journal.py` contributes its own findings to the report assembled by `saga_replay.py`, so the results can be inspected side by side.
 
 ## Getting started
 
