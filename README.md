@@ -1,12 +1,26 @@
 # Order Saga Simulator
 
-[![Tests](https://github.com/Ykpern/microservice-order-saga/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/microservice-order-saga/actions/workflows/tests.yml)
-
 A checkout spanning multiple services may need to compensate an earlier step when a later step fails. This example models that idea without contacting a payment provider.
 
-## How it works
+[![Tests](https://github.com/Ykpern/microservice-order-saga/actions/workflows/tests.yml/badge.svg)](https://github.com/Ykpern/microservice-order-saga/actions/workflows/tests.yml)
+
+## Start with a reproducible request
+
+**Runtime:** Python 3.12; no external Python packages required.
+
+```sh
+git clone https://github.com/Ykpern/microservice-order-saga.git
+cd microservice-order-saga
+python report_cli.py --input examples/scenario.json --output report.json
+```
+
+The report prints to stdout; `--output` also saves JSON.
+
+## Compensate completed steps, not hypothetical work
 
 The core inventory and payment simulations reserve, authorize and roll back stock when simulated approval is false. The compensation journal records received, reserved, paid, committed, rejected or compensated transitions and checks that remaining plus committed stock equals initial inventory.
+
+The state journal records whether reservation actually succeeded before considering rollback. It exposes the sequence of simulated transactions but provides no process isolation, message broker or distributed consistency guarantee.
 
 ### Order saga and compensation
 
@@ -31,139 +45,57 @@ flowchart TD
     K -->|No| L["Check available plus committed equals initial stock"]
 ```
 
-## Getting started
+## A rejected payment must restore inventory
 
-**Requirements:** Python 3.12 (CI version). The repository has no third-party package installation step.
+Five units are available initially. An order that reserves three fails payment and compensates; a later approved order commits two, leaving three. The journal verifies the inventory conservation invariant.
 
-```sh
-git clone https://github.com/Ykpern/microservice-order-saga.git
-cd microservice-order-saga
-```
+`stock` is the starting quantity; each order provides quantity, total and an illustrative approval flag.
 
-Run the complete example without starting a server:
+Fixture: [`examples/scenario.json`](examples/scenario.json). Fields — `stock`: integer; `orders`: array (3 items; object).
 
-```sh
-python report_cli.py --input examples/scenario.json --output report.json
-```
+- Core final stock: `3` (`final_stock`)
+- Confirmed simulated total: `50` (`confirmed_total`)
+- Stock conservation after compensation: `true` (`engineering_analysis.inventory_invariant`)
 
-For the interactive workbench, start the local service:
+## Local service and batch requests
+
+[`server.py`](server.py) and [`dashboard/`](dashboard/) provide the local editor:
 
 ```sh
 python server.py --port 8000
 ```
 
-Visit <http://127.0.0.1:8000>. The page loads a sample scenario, lets you edit its JSON, sends it to the local workflow and displays the returned report. Use the export feature to save a JSON result.
+Open <http://127.0.0.1:8000>; edit, run and export JSON.
 
-## Input and sample results
-
-`stock` is the starting quantity; each order provides quantity, total and an illustrative approval flag.
-
-| Field | Shape in the fixture |
-| --- | --- |
-| `stock` | integer |
-| `orders` | array (3 items; object) |
-
-The shipped input in `examples/scenario.json` is reproduced below.
-
-```json
-{
-  "stock": 5,
-  "orders": [
-    {
-      "id": "a",
-      "approve": false,
-      "quantity": 3,
-      "total": 100
-    },
-    {
-      "id": "b",
-      "approve": true,
-      "quantity": 2,
-      "total": 50
-    },
-    {
-      "id": "c",
-      "approve": true,
-      "quantity": 4,
-      "total": 80
-    }
-  ]
-}
-```
-
-### What to look for in the report
-
-The values below come from an actual local run of the shipped fixture. Arrays and long objects are summarized where necessary; the full command output contains every field. Timings, random IDs or platform-dependent measurements can vary.
-
-| Result field | Meaning | Sample result |
-| --- | --- | --- |
-| `final_stock` | Core final stock | `3` |
-| `confirmed_total` | Confirmed simulated total | `50` |
-| `engineering_analysis.inventory_invariant` | Stock conservation after compensation | `true` |
-
-The `engineering_analysis` section comes from `compensation_journal.py`. It uses the assumptions described in the implementation notes above.
-
-### Experiment
-
-Set an order's approval flag to false and compare the transition journal and inventory before/after compensation.
-
-## Repository map
-
-| File or directory | Responsibility |
-| --- | --- |
-| [`saga_services.py`](saga_services.py) | Replay order and compensation. |
-| [`saga_replay.py`](saga_replay.py) | Parse the current scenario and assemble the primary and independent reports. |
-| [`compensation_journal.py`](compensation_journal.py) | Record saga transition journal. |
-| [`examples/scenario.json`](examples/scenario.json) | Reproducible input used by the report and tests. |
-| `report_cli.py` | Offline JSON entry point, validation and optional atomic report output. |
-| `server.py` | Loopback HTTP API and static workbench assets. |
-| `client.py` | Local HTTP client with JSON responses and structured errors. |
-| `batch_runner.py` / `examples/batch.json` | Bounded concurrent execution and its runnable input. |
-| `dashboard/` | HTML, CSS and JavaScript for the scenario editor and report view. |
-| `test_*` | Standalone core tests plus scenario, analysis and integration verification. |
-| `.github/workflows/tests.yml` | CI commands for the repository. |
-
-## Local API and batch execution
-
-The service listens on loopback; it is for development rather than public deployment. While the server is running, the Python client can execute the same scenario through HTTP:
+In another terminal, run the [client](client.py) or [batch runner](batch_runner.py):
 
 ```sh
 python client.py --port 8000 --input examples/scenario.json --output report.json
+python batch_runner.py examples/batch.json --workers 2
 ```
 
-| Method | Endpoint | Behavior |
-| --- | --- | --- |
-| `GET` | `/api/info` | Project title and request-size metadata. |
-| `GET` | `/api/scenario` | Complete sample scenario. |
-| `POST` | `/api/run` | Accept one JSON scenario and return its report. |
-| `POST` | `/api/batch` | Accept `{ "items": [...], "workers": 2 }` and return ordered per-scenario results. |
+- Read: `GET /api/info`, `GET /api/scenario`
+- Execute: `POST /api/run`, `POST /api/batch` (body: `{"items": [...], "workers": 2}`)
+- Batch: ID + scenario per entry; 16 items, 4 workers maximum. Ordered results, isolated failures, successful-input SHA-256 fingerprints.
 
-Example of an equivalent request in PowerShell (with the server running):
+Raw HTTP request in PowerShell:
 
 ```powershell
 curl.exe -s -H "Content-Type: application/json" --data-binary "@examples/scenario.json" http://127.0.0.1:8000/api/run
 ```
 
-Run several scenarios locally without HTTP:
+These interfaces bind to loopback for local experimentation.
 
-```sh
-python batch_runner.py examples/batch.json --workers 2
-```
+## Regression and integration checks
 
-Each batch entry includes a unique ID and a scenario object. The batch runner accepts up to sixteen scenarios and four workers, preserves input order, isolates invalid entries and includes a SHA-256 fingerprint of each successful input. No report is written unless an output path is explicitly requested.
-
-## Tests
-
-The scenario and `compensation_journal.py` tests check sample-specific behavior, the merged report and preservation of the input. Server and client tests make real loopback HTTP requests; the batch tests cover bounded execution, order and failure isolation.
-
-A regression check from [`test_compensation_journal.py`](test_compensation_journal.py) pins the following sample expectations (excerpt):
+[`test_compensation_journal.py`](test_compensation_journal.py) checks the sample invariants, including:
 
 ```python
 self.assertTrue(report['inventory_invariant'])
 self.assertIn('compensated', report['journal'][0]['steps'])
 ```
 
-Run the same standalone test scripts configured in GitHub Actions:
+Commands in [GitHub Actions](.github/workflows/tests.yml):
 
 ```sh
 python test_saga_services.py
@@ -174,6 +106,16 @@ python test_client.py
 python test_batch_runner.py
 ```
 
-## Scope and trade-offs
+## Implementation entry points
+
+- [`saga_services.py`](saga_services.py) — Replay order and compensation. Code: `Inventory`, `Payment`, `order`.
+- [`saga_replay.py`](saga_replay.py) — Inventory invariant report (scenario orchestration). Code: `base_run`, `run`.
+- [`compensation_journal.py`](compensation_journal.py) — Record saga transition journal. Code: `analyze`.
+
+## Exercise another request sequence
+
+Set an order's approval flag to false and compare the transition journal and inventory before/after compensation.
+
+## Deployment boundaries
 
 The saga is synchronous and local, with no real payment, durable message bus or cross-service recovery guarantee.
