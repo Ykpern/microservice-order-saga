@@ -1,0 +1,23 @@
+{
+  "stock": 5,
+  "orders": [
+    {
+      "id": "a",
+      "approve": false,
+      "quantity": 3,
+      "total": 100
+    },
+    {
+      "id": "b",
+      "approve": true,
+      "quantity": 2,
+      "total": 50
+    },
+    {
+      "id": "c",
+      "approve": true,
+      "quantity": 4,
+      "total": 80
+    }
+  ]
+}
